@@ -1,0 +1,368 @@
+<?php
+// staff/dashboard.php
+session_start();
+require_once '../config/database.php';
+
+// Check if user is logged in and is staff
+if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || $_SESSION['role'] !== 'staff') {
+    header('Location: ../login.php');
+    exit;
+}
+
+$db = new Database();
+$current_user = [
+    'id' => $_SESSION['user_id'],
+    'name' => $_SESSION['name'],
+    'role' => $_SESSION['role'],
+    'username' => $_SESSION['username']
+];
+
+// Get staff details
+$staff = $db->getSingle("SELECT * FROM Staff WHERE staff_id = ?", [$current_user['id']]);
+
+// Handle password change
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
+    $current_password = $_POST['current_password'];
+    $new_password = $_POST['new_password'];
+    $confirm_password = $_POST['confirm_password'];
+    
+    // Verify current password
+    if (password_verify($current_password, $staff['password'])) {
+        if ($new_password === $confirm_password) {
+            if (strlen($new_password) >= 6) {
+                $hashed_password = password_hash($new_password, PASSWORD_DEFAULT);
+                $db->update("UPDATE Staff SET password = ? WHERE staff_id = ?", [$hashed_password, $current_user['id']]);
+                $password_message = "Password changed successfully!";
+                $message_type = "success";
+            } else {
+                $password_message = "New password must be at least 6 characters long.";
+                $message_type = "error";
+            }
+        } else {
+            $password_message = "New passwords do not match.";
+            $message_type = "error";
+        }
+    } else {
+        $password_message = "Current password is incorrect.";
+        $message_type = "error";
+    }
+}
+
+// Get counts for dashboard
+$student_count = $db->getSingle("SELECT COUNT(*) as count FROM Student")['count'];
+$teacher_count = $db->getSingle("SELECT COUNT(*) as count FROM Teacher")['count'];
+$pending_enrollments = $db->getSingle("SELECT COUNT(*) as count FROM Enrollment_Form WHERE status = 'Pending'")['count'];
+
+// Function to mask email
+function maskEmail($email) {
+    if (empty($email)) return 'Not set';
+    
+    $parts = explode('@', $email);
+    if (count($parts) !== 2) return $email;
+    
+    $username = $parts[0];
+    $domain = $parts[1];
+    
+    // Mask username - show first character, then stars, then last character
+    if (strlen($username) <= 2) {
+        $masked_username = substr($username, 0, 1) . '***';
+    } else {
+        $masked_username = substr($username, 0, 1) . '***' . substr($username, -1);
+    }
+    
+    // Mask domain - show first character of domain and TLD
+    $domain_parts = explode('.', $domain);
+    if (count($domain_parts) >= 2) {
+        $masked_domain = substr($domain_parts[0], 0, 1) . '***.' . end($domain_parts);
+    } else {
+        $masked_domain = substr($domain, 0, 1) . '***';
+    }
+    
+    return $masked_username . '@' . $masked_domain;
+}
+
+// Function to mask username
+function maskUsername($username) {
+    if (empty($username)) return 'Not set';
+    
+    if (strlen($username) <= 2) {
+        return substr($username, 0, 1) . '***';
+    } else {
+        return substr($username, 0, 1) . '***' . substr($username, -1);
+    }
+}
+
+// Function to mask contact number
+function maskContact($contact) {
+    if (empty($contact)) return 'Not set';
+    
+    if (strlen($contact) <= 4) {
+        return substr($contact, 0, 2) . '***';
+    } else {
+        return substr($contact, 0, 2) . '***' . substr($contact, -2);
+    }
+}
+?>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Staff Dashboard - School Management System</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f8f9fa; color: #333; display: flex; min-height: 100vh; }
+        
+        /* Sidebar Styles - Green Theme */
+        .sidebar { width: 260px; background: linear-gradient(135deg, #28a745 0%, #20c997 100%); color: white; padding: 0; position: fixed; height: 100vh; overflow-y: auto; box-shadow: 2px 0 10px rgba(0,0,0,0.1); }
+        .sidebar-header { padding: 2rem 1.5rem; border-bottom: 1px solid rgba(255,255,255,0.1); }
+        .sidebar-header h2 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+        .sidebar-header p { opacity: 0.8; font-size: 0.9rem; }
+        .sidebar-menu { padding: 1.5rem 0; }
+        .menu-section { margin-bottom: 1.5rem; }
+        .menu-section h3 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; padding: 0 1.5rem; margin-bottom: 1rem; opacity: 0.7; }
+        .menu-item { display: flex; align-items: center; padding: 0.75rem 1.5rem; color: white; text-decoration: none; transition: all 0.3s ease; border-left: 3px solid transparent; }
+        .menu-item:hover { background: rgba(255,255,255,0.1); border-left-color: rgba(255,255,255,0.5); color: white; }
+        .menu-item.active { background: rgba(255,255,255,0.15); border-left-color: white; }
+        .menu-item i { width: 20px; margin-right: 0.75rem; font-size: 1.1rem; }
+        
+        /* Main Content */
+        .main-content { flex: 1; margin-left: 260px; padding: 2rem; }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2rem; padding-bottom: 1rem; border-bottom: 1px solid #e9ecef; }
+        .user-profile { display: flex; align-items: center; gap: 1rem; }
+        .profile-avatar { width: 45px; height: 45px; background: #28a745; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 1.2rem; }
+        .profile-info h4 { margin-bottom: 0.25rem; color: #2c3e50; }
+        .profile-info p { color: #6c757d; font-size: 0.9rem; }
+        
+        /* Dashboard Cards */
+        .dashboard-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+        .card { background: white; padding: 1.5rem; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.08); border-left: 4px solid; }
+        .card.students { border-left-color: #28a745; }
+        .card.teachers { border-left-color: #ffc107; }
+        .card.enrollments { border-left-color: #dc3545; }
+        .card-icon { width: 60px; height: 60px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; margin-bottom: 1rem; }
+        .card.students .card-icon { background: #d4edda; color: #28a745; }
+        .card.teachers .card-icon { background: #fff3cd; color: #ffc107; }
+        .card.enrollments .card-icon { background: #f8d7da; color: #dc3545; }
+        .card h3 { font-size: 1.1rem; color: #6c757d; margin-bottom: 0.5rem; }
+        .card .number { font-size: 2rem; font-weight: 700; color: #2c3e50; }
+        
+        /* Profile Section */
+        .profile-section { background: white; padding: 2rem; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.08); margin-bottom: 2rem; }
+        .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2rem; padding-bottom: 1rem; border-bottom: 2px solid #f8f9fa; }
+        .section-header h2 { color: #2c3e50; font-size: 1.5rem; display: flex; align-items: center; gap: 0.75rem; }
+        
+        .profile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
+        .profile-info-card, .password-card { background: #f8f9fa; padding: 1.5rem; border-radius: 8px; }
+        .info-item { margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid #e9ecef; }
+        .info-item:last-child { margin-bottom: 0; border-bottom: none; }
+        .info-label { font-weight: 600; color: #6c757d; font-size: 0.9rem; margin-bottom: 0.25rem; }
+        .info-value { color: #2c3e50; font-size: 1rem; }
+        .masked-info { font-family: monospace; background: #e9ecef; padding: 0.25rem 0.5rem; border-radius: 4px; display: inline-block; }
+        
+        .form-group { margin-bottom: 1.5rem; }
+        .form-label { display: block; margin-bottom: 0.5rem; font-weight: 600; color: #2c3e50; }
+        .form-control { width: 100%; padding: 0.75rem 1rem; border: 2px solid #e9ecef; border-radius: 8px; font-size: 1rem; transition: border-color 0.3s ease; }
+        .form-control:focus { outline: none; border-color: #28a745; }
+        .btn { padding: 0.75rem 1.5rem; border: none; border-radius: 8px; font-size: 1rem; cursor: pointer; transition: all 0.3s ease; text-decoration: none; display: inline-flex; align-items: center; gap: 0.5rem; }
+        .btn-primary { background: #28a745; color: white; }
+        .btn-primary:hover { background: #218838; transform: translateY(-2px); }
+        
+        .alert { padding: 1rem; border-radius: 8px; margin-bottom: 1rem; }
+        .alert-success { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .alert-error { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+        
+        .security-note { background: #fff3cd; border: 1px solid #ffeaa7; border-radius: 8px; padding: 1rem; margin-top: 1rem; }
+        .security-note i { color: #f39c12; margin-right: 0.5rem; }
+        
+        @media (max-width: 768px) {
+            .sidebar { width: 100%; height: auto; position: relative; }
+            .main-content { margin-left: 0; }
+            .profile-grid { grid-template-columns: 1fr; }
+            .dashboard-cards { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <!-- Sidebar -->
+    <div class="sidebar">
+        <div class="sidebar-header">
+            <h2>Staff Dashboard</h2>
+            <p>School Management System</p>
+        </div>
+        <div class="sidebar-menu">
+            <div class="menu-section">
+                <h3>Navigation</h3>
+                <a href="dashboard.php" class="menu-item active">
+                    <i class="fas fa-tachometer-alt"></i>
+                    <span>Dashboard</span>
+                </a>
+            </div>
+            
+            <div class="menu-section">
+                <h3>Management</h3>
+                <a href="enrollments.php" class="menu-item">
+                    <i class="fas fa-file-alt"></i>
+                    <span>Enrollments</span>
+                </a>
+                <a href="students.php" class="menu-item">
+                    <i class="fas fa-users"></i>
+                    <span>Students</span>
+                </a>
+                <a href="teachers.php" class="menu-item">
+                    <i class="fas fa-chalkboard-teacher"></i>
+                    <span>Teachers</span>
+                </a>
+                <a href="classes.php" class="menu-item">
+                    <i class="fas fa-school"></i>
+                    <span>Classes</span>
+                </a>
+                <a href="attendance.php" class="menu-item">
+                    <i class="fas fa-clipboard-check"></i>
+                    <span>Attendance</span>
+                </a>
+            </div>
+            
+            <div class="menu-section">
+                <h3>Account</h3>
+                <a href="../logout.php" class="menu-item">
+                    <i class="fas fa-sign-out-alt"></i>
+                    <span>Logout</span>
+                </a>
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <div class="main-content">
+        <!-- Top Bar -->
+        <div class="top-bar">
+            <h1>Staff Dashboard</h1>
+            <div class="user-profile">
+                <div class="profile-avatar">
+                    <?php echo strtoupper(substr($current_user['name'], 0, 1)); ?>
+                </div>
+                <div class="profile-info">
+                    <h4><?php echo htmlspecialchars($current_user['name']); ?></h4>
+                    <p>Staff Member</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Dashboard Cards -->
+        <div class="dashboard-cards">
+            <div class="card students">
+                <div class="card-icon">
+                    <i class="fas fa-users"></i>
+                </div>
+                <h3>Total Students</h3>
+                <div class="number"><?php echo $student_count; ?></div>
+            </div>
+            
+            <div class="card teachers">
+                <div class="card-icon">
+                    <i class="fas fa-chalkboard-teacher"></i>
+                </div>
+                <h3>Total Teachers</h3>
+                <div class="number"><?php echo $teacher_count; ?></div>
+            </div>
+            
+            <div class="card enrollments">
+                <div class="card-icon">
+                    <i class="fas fa-file-alt"></i>
+                </div>
+                <h3>Pending Enrollments</h3>
+                <div class="number"><?php echo $pending_enrollments; ?></div>
+            </div>
+        </div>
+
+        <!-- Profile Section -->
+        <div class="profile-section">
+            <div class="section-header">
+                <h2><i class="fas fa-user-circle"></i> Profile Information</h2>
+            </div>
+            
+            <div class="profile-grid">
+                <!-- Personal Information -->
+                <div class="profile-info-card">
+                    <h3 style="margin-bottom: 1.5rem; color: #2c3e50; display: flex; align-items: center; gap: 0.5rem;">
+                        <i class="fas fa-info-circle"></i> Personal Information
+                    </h3>
+                    
+                    <div class="info-item">
+                        <div class="info-label">Full Name</div>
+                        <div class="info-value"><?php echo htmlspecialchars($staff['staff_firstname'] . ' ' . $staff['staff_lastname']); ?></div>
+                    </div>
+                    
+                    <div class="info-item">
+                        <div class="info-label">Username</div>
+                        <div class="info-value">
+                            <span class="masked-info"><?php echo maskUsername($staff['username']); ?></span>
+                        </div>
+                    </div>
+                    
+                    <div class="info-item">
+                        <div class="info-label">Email Address</div>
+                        <div class="info-value">
+                            <span class="masked-info"><?php echo maskEmail($staff['email'] ?? ''); ?></span>
+                        </div>
+                    </div>
+                    
+                    <div class="info-item">
+                        <div class="info-label">Contact Number</div>
+                        <div class="info-value">
+                            <span class="masked-info"><?php echo maskContact($staff['contact'] ?? ''); ?></span>
+                        </div>
+                    </div>
+                    
+                    <div class="info-item">
+                        <div class="info-label">Role</div>
+                        <div class="info-value">Staff Member</div>
+                    </div>
+
+                    <div class="security-note">
+                        <i class="fas fa-shield-alt"></i>
+                        <strong>Security Note:</strong> Sensitive information is masked for your protection.
+                    </div>
+                </div>
+                
+                <!-- Change Password -->
+                <div class="password-card">
+                    <h3 style="margin-bottom: 1.5rem; color: #2c3e50; display: flex; align-items: center; gap: 0.5rem;">
+                        <i class="fas fa-lock"></i> Change Password
+                    </h3>
+                    
+                    <?php if (isset($password_message)): ?>
+                        <div class="alert <?php echo $message_type === 'success' ? 'alert-success' : 'alert-error'; ?>">
+                            <?php echo $password_message; ?>
+                        </div>
+                    <?php endif; ?>
+                    
+                    <form method="POST">
+                        <div class="form-group">
+                            <label class="form-label">Current Password</label>
+                            <input type="password" name="current_password" class="form-control" required>
+                        </div>
+                        
+                        <div class="form-group">
+                            <label class="form-label">New Password</label>
+                            <input type="password" name="new_password" class="form-control" required minlength="6">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label class="form-label">Confirm New Password</label>
+                            <input type="password" name="confirm_password" class="form-control" required minlength="6">
+                        </div>
+                        
+                        <button type="submit" name="change_password" class="btn btn-primary">
+                            <i class="fas fa-key"></i> Change Password
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
